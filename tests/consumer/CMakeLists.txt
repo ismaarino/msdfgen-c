@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.15)
+project(msdfgen-c-consumer LANGUAGES C CXX)
+find_package(msdfgen-c CONFIG REQUIRED)
+add_executable(consumer ../test.c)
+set_target_properties(consumer PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+target_link_libraries(consumer PRIVATE msdfgen-c::msdfgen-c)

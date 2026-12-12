@@ -1,0 +1,40 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        shared: ["OFF", "ON"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Install
+        run: cmake --install build --config Release --prefix "${{ runner.temp }}/msdfgen-c"
+      - name: Configure installed consumer
+        run: cmake -S tests/consumer -B consumer-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${{ runner.temp }}/msdfgen-c"
+      - name: Build installed consumer
+        run: cmake --build consumer-build --config Release --parallel
+      - name: Run installed consumer (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          export LD_LIBRARY_PATH="${{ runner.temp }}/msdfgen-c/lib:${{ runner.temp }}/msdfgen-c/lib64:${LD_LIBRARY_PATH:-}"
+          ./consumer-build/consumer "$PWD/tests/fixtures/abeezee/ABeeZee-Regular.ttf"
+      - name: Run installed consumer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ runner.temp }}/msdfgen-c/bin;$env:PATH"
+          & ./consumer-build/Release/consumer.exe "$PWD/tests/fixtures/abeezee/ABeeZee-Regular.ttf"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

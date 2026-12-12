@@ -1,0 +1,4 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(msdfgen 1.13.1 EXACT CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/msdfgen-cTargets.cmake")

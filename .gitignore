@@ -1,0 +1,6 @@
+.nvim
+.vs
+.vscode
+
+build
+build-shared
