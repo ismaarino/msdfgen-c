@@ -50,6 +50,15 @@ typedef struct msdfgen_c_transform {
     double range;
 } msdfgen_c_transform;
 
+typedef struct msdfgen_c_codepoint_metadata {
+    uint32_t codepoint;
+    /* Rectangle in atlas pixels, with a top-left origin. */
+    int atlas_x, atlas_y, width, height;
+    /* Padded glyph rectangle and horizontal advance in em units, Y up. */
+    msdfgen_c_bounds plane_bounds;
+    double advance;
+} msdfgen_c_codepoint_metadata;
+
 MSDFGEN_C_API msdfgen_c_status msdfgen_c_shape_create(msdfgen_c_shape **out);
 MSDFGEN_C_API void msdfgen_c_shape_destroy(msdfgen_c_shape *shape);
 MSDFGEN_C_API msdfgen_c_status msdfgen_c_shape_add_contour(msdfgen_c_shape *shape, size_t *index);
@@ -68,6 +77,15 @@ MSDFGEN_C_API msdfgen_c_status msdfgen_c_font_load_glyph(msdfgen_c_font *font, u
 MSDFGEN_C_API msdfgen_c_status msdfgen_c_generate(const msdfgen_c_shape *shape,
     msdfgen_c_field_type type, int width, int height, const msdfgen_c_transform *transform,
     float *pixels, size_t pixel_capacity);
+
+/* NULL out_image queries the float count and square side; metadata is optional.
+   Otherwise inout_image_size is the float capacity and metadata is required
+   for nonempty input. Atlas rows run top to bottom. */
+MSDFGEN_C_API msdfgen_c_status msdfgen_c_generate_atlas(msdfgen_c_font *font,
+    const uint32_t *codepoints, size_t codepoints_count, msdfgen_c_field_type type,
+    double pixels_per_em, double pixel_range, int gap,
+    msdfgen_c_codepoint_metadata *out_metadata, float *out_image,
+    size_t *inout_image_size, int *out_image_side);
 
 #ifdef __cplusplus
 }

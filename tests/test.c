@@ -42,6 +42,77 @@ static void check_glyph(msdfgen_c_font *font, msdfgen_c_shape *shape,
     }
 }
 
+static void check_atlas(msdfgen_c_font *font) {
+    const uint32_t codepoints[] = {'A', 'g', ' ', 'O'};
+    msdfgen_c_codepoint_metadata metadata[4], query[4];
+    msdfgen_c_shape *shape = NULL;
+    size_t size, capacity, i, j;
+    int side, query_side, type;
+    float *image, *glyph;
+    for (type = MSDFGEN_C_SDF; type <= MSDFGEN_C_MTSDF; ++type) {
+        int channels = type == MSDFGEN_C_MSDF ? 3 : type == MSDFGEN_C_MTSDF ? 4 : 1;
+        assert(msdfgen_c_generate_atlas(font, codepoints, 4, (msdfgen_c_field_type) type,
+            32, 4, 2, query, NULL, &size, &query_side) == MSDFGEN_C_OK);
+        assert(size == (size_t) query_side*query_side*channels);
+        image = (float *) malloc(size*sizeof(float));
+        assert(image);
+        capacity = size-1;
+        assert(msdfgen_c_generate_atlas(font, codepoints, 4, (msdfgen_c_field_type) type,
+            32, 4, 2, metadata, image, &capacity, &side) == MSDFGEN_C_BUFFER_TOO_SMALL);
+        assert(capacity == size && side == query_side);
+        assert(msdfgen_c_generate_atlas(font, codepoints, 4, (msdfgen_c_field_type) type,
+            32, 4, 2, metadata, image, &capacity, &side) == MSDFGEN_C_OK);
+        for (i = 0; i < 4; ++i) {
+            msdfgen_c_codepoint_metadata *m = &metadata[i];
+            assert(m->codepoint == codepoints[i]);
+            assert(m->atlas_x == query[i].atlas_x && m->atlas_y == query[i].atlas_y);
+            assert(m->width == query[i].width && m->height == query[i].height);
+            if (codepoints[i] == ' ') {
+                assert(m->width == 0 && m->height == 0 && m->advance > 0);
+                continue;
+            }
+            assert(m->width > 0 && m->height > 0);
+            assert(m->atlas_x >= 0 && m->atlas_y >= 0);
+            assert(m->atlas_x+m->width <= side && m->atlas_y+m->height <= side);
+            check_close(m->plane_bounds.right-m->plane_bounds.left, m->width/32.0, 0.000001);
+            check_close(m->plane_bounds.top-m->plane_bounds.bottom, m->height/32.0, 0.000001);
+            for (j = 0; j < i; ++j) {
+                msdfgen_c_codepoint_metadata *n = &metadata[j];
+                if (!n->width) continue;
+                assert(m->atlas_x+m->width+2 <= n->atlas_x || n->atlas_x+n->width+2 <= m->atlas_x ||
+                    m->atlas_y+m->height+2 <= n->atlas_y || n->atlas_y+n->height+2 <= m->atlas_y);
+            }
+        }
+        assert(msdfgen_c_shape_create(&shape) == MSDFGEN_C_OK);
+        assert(msdfgen_c_font_load_glyph(font, 'A', shape, NULL) == MSDFGEN_C_OK);
+        assert(msdfgen_c_shape_normalize(shape) == MSDFGEN_C_OK);
+        assert(msdfgen_c_shape_color_edges(shape, 3.0, 0) == MSDFGEN_C_OK);
+        {
+            msdfgen_c_codepoint_metadata *m = &metadata[0];
+            msdfgen_c_transform t = {32, 32, -m->plane_bounds.left, -m->plane_bounds.bottom, 0.125};
+            size_t glyph_size = (size_t) m->width*m->height*channels;
+            glyph = (float *) malloc(glyph_size*sizeof(float));
+            assert(glyph);
+            assert(msdfgen_c_generate(shape, (msdfgen_c_field_type) type, m->width, m->height,
+                &t, glyph, glyph_size) == MSDFGEN_C_OK);
+            for (i = 0; i < (size_t) m->height; ++i)
+                for (j = 0; j < (size_t) m->width*channels; ++j)
+                    check_close(image[((size_t) (m->atlas_y+i)*side+m->atlas_x)*channels+j],
+                        glyph[((size_t) m->height-1-i)*m->width*channels+j], 0.000001);
+            free(glyph);
+        }
+        msdfgen_c_shape_destroy(shape);
+        free(image);
+    }
+    assert(msdfgen_c_generate_atlas(font, codepoints, 4, MSDFGEN_C_MSDF, 0, 4, 2,
+        NULL, NULL, &size, &side) == MSDFGEN_C_INVALID_ARGUMENT);
+    assert(msdfgen_c_generate_atlas(font, codepoints, 4, MSDFGEN_C_MSDF, 32, 0, 2,
+        NULL, NULL, &size, &side) == MSDFGEN_C_INVALID_ARGUMENT);
+    assert(msdfgen_c_generate_atlas(font, NULL, 0, MSDFGEN_C_MSDF, 32, 4, 2,
+        NULL, NULL, &size, &side) == MSDFGEN_C_OK);
+    assert(side == 1 && size == 3);
+}
+
 int main(int argc, char **argv) {
     msdfgen_c_shape *shape = NULL;
     msdfgen_c_font *font = NULL;
@@ -97,6 +168,7 @@ int main(int argc, char **argv) {
         assert(msdfgen_c_shape_create(&shape) == MSDFGEN_C_OK);
         check_glyph(font, shape, 'A', 0.668, a_bounds, a_pixels, a_stroke);
         check_glyph(font, shape, 'O', 0.761, o_bounds, o_pixels, o_stroke);
+        check_atlas(font);
         msdfgen_c_shape_destroy(shape);
         msdfgen_c_font_destroy(font);
     }

@@ -5,6 +5,8 @@
 #include <climits>
 #include <new>
 #include <utility>
+#include <algorithm>
+#include <vector>
 
 struct msdfgen_c_shape {
     msdfgen::Shape value;
@@ -29,6 +31,32 @@ static msdfgen::Point2 point(msdfgen_c_point p) {
 }
 
 #define CATCH_ERRORS catch (const std::bad_alloc &) { return MSDFGEN_C_OUT_OF_MEMORY; } catch (...) { return MSDFGEN_C_ERROR; }
+
+struct atlas_entry {
+    msdfgen_c_shape shape;
+    msdfgen_c_codepoint_metadata metadata;
+};
+
+static bool pack_atlas(std::vector<atlas_entry> &entries, const std::vector<size_t> &order, int side, int gap) {
+    int x = 0, y = 0, row_height = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        msdfgen_c_codepoint_metadata &m = entries[order[i]].metadata;
+        if (m.width > side || m.height > side) return false;
+        if (x && static_cast<long long>(x)+gap+m.width > side) {
+            if (static_cast<long long>(y)+row_height+gap > side) return false;
+            y += row_height+gap;
+            x = 0;
+            row_height = 0;
+        }
+        if (static_cast<long long>(y)+m.height > side) return false;
+        if (x) x += gap;
+        m.atlas_x = x;
+        m.atlas_y = y;
+        x += m.width;
+        row_height = std::max(row_height, m.height);
+    }
+    return true;
+}
 
 extern "C" {
 
@@ -141,6 +169,99 @@ msdfgen_c_status msdfgen_c_generate(const msdfgen_c_shape *shape, msdfgen_c_fiel
         case MSDFGEN_C_MSDF: msdfgen::generateMSDF(msdfgen::BitmapSection<float, 3>(pixels, width, height), shape->value, transform); break;
         case MSDFGEN_C_MTSDF: msdfgen::generateMTSDF(msdfgen::BitmapSection<float, 4>(pixels, width, height), shape->value, transform); break;
         }
+        return MSDFGEN_C_OK;
+    } CATCH_ERRORS
+}
+
+msdfgen_c_status msdfgen_c_generate_atlas(msdfgen_c_font *font, const uint32_t *codepoints, size_t count,
+    msdfgen_c_field_type type, double pixels_per_em, double pixel_range, int gap,
+    msdfgen_c_codepoint_metadata *out_metadata, float *out_image, size_t *inout_image_size, int *out_image_side) {
+    if (!font || (!codepoints && count) || !inout_image_size || !out_image_side ||
+        (out_image && count && !out_metadata) || type < MSDFGEN_C_SDF || type > MSDFGEN_C_MTSDF ||
+        !std::isfinite(pixels_per_em) || pixels_per_em <= 0 ||
+        !std::isfinite(pixel_range) || pixel_range <= 0 || gap < 0 ||
+        !std::isfinite(pixel_range/pixels_per_em) || pixel_range/pixels_per_em <= 0)
+        return MSDFGEN_C_INVALID_ARGUMENT;
+    try {
+        std::vector<atlas_entry> entries(count);
+        std::vector<size_t> order;
+        double padding = std::ceil(pixel_range/2.0);
+        int minimum = 1;
+        for (size_t i = 0; i < count; ++i) {
+            atlas_entry &entry = entries[i];
+            msdfgen_c_codepoint_metadata &m = entry.metadata;
+            m = msdfgen_c_codepoint_metadata();
+            m.codepoint = codepoints[i];
+            msdfgen_c_status status = msdfgen_c_font_load_glyph(font, m.codepoint, &entry.shape, &m.advance);
+            if (status != MSDFGEN_C_OK) return status;
+            if (!entry.shape.value.edgeCount()) continue;
+            status = msdfgen_c_shape_normalize(&entry.shape);
+            if (status != MSDFGEN_C_OK) return status;
+            status = msdfgen_c_shape_color_edges(&entry.shape, 3.0, 0);
+            if (status != MSDFGEN_C_OK) return status;
+            msdfgen_c_bounds bounds;
+            status = msdfgen_c_shape_get_bounds(&entry.shape, &bounds);
+            if (status != MSDFGEN_C_OK) return status;
+            double width = std::ceil((bounds.right-bounds.left)*pixels_per_em+2*padding);
+            double height = std::ceil((bounds.top-bounds.bottom)*pixels_per_em+2*padding);
+            if (!std::isfinite(width) || !std::isfinite(height) || width < 1 || height < 1 ||
+                width > INT_MAX || height > INT_MAX) return MSDFGEN_C_INVALID_ARGUMENT;
+            m.width = static_cast<int>(width);
+            m.height = static_cast<int>(height);
+            m.plane_bounds.left = bounds.left-padding/pixels_per_em;
+            m.plane_bounds.bottom = bounds.bottom-padding/pixels_per_em;
+            m.plane_bounds.right = m.plane_bounds.left+width/pixels_per_em;
+            m.plane_bounds.top = m.plane_bounds.bottom+height/pixels_per_em;
+            if (!std::isfinite(m.plane_bounds.left) || !std::isfinite(m.plane_bounds.bottom) ||
+                !std::isfinite(m.plane_bounds.right) || !std::isfinite(m.plane_bounds.top))
+                return MSDFGEN_C_INVALID_ARGUMENT;
+            minimum = std::max(minimum, std::max(m.width, m.height));
+            order.push_back(i);
+        }
+        std::stable_sort(order.begin(), order.end(), [&entries](size_t a, size_t b) {
+            return entries[a].metadata.height > entries[b].metadata.height;
+        });
+        int high = minimum;
+        while (!pack_atlas(entries, order, high, gap)) {
+            if (high == INT_MAX) return MSDFGEN_C_INVALID_ARGUMENT;
+            high = high > INT_MAX/2 ? INT_MAX : high*2;
+        }
+        int low = minimum;
+        while (low < high) {
+            int mid = low+(high-low)/2;
+            if (pack_atlas(entries, order, mid, gap)) high = mid;
+            else low = mid+1;
+        }
+        pack_atlas(entries, order, low, gap);
+        int channels = type == MSDFGEN_C_MSDF ? 3 : type == MSDFGEN_C_MTSDF ? 4 : 1;
+        if (low > INT_MAX/channels || static_cast<size_t>(low) > SIZE_MAX/static_cast<size_t>(low)/channels)
+            return MSDFGEN_C_INVALID_ARGUMENT;
+        size_t required = static_cast<size_t>(low)*low*channels;
+        if (required > SIZE_MAX/sizeof(float)) return MSDFGEN_C_INVALID_ARGUMENT;
+        size_t capacity = out_image ? *inout_image_size : 0;
+        *inout_image_size = required;
+        *out_image_side = low;
+        if (out_image && capacity < required) return MSDFGEN_C_BUFFER_TOO_SMALL;
+        if (out_image) {
+            std::fill(out_image, out_image+required, 0.f);
+            for (size_t i = 0; i < order.size(); ++i) {
+                atlas_entry &entry = entries[order[i]];
+                const msdfgen_c_codepoint_metadata &m = entry.metadata;
+                size_t row_size = static_cast<size_t>(m.width)*channels;
+                std::vector<float> pixels(row_size*m.height);
+                msdfgen_c_transform transform = {pixels_per_em, pixels_per_em,
+                    -m.plane_bounds.left, -m.plane_bounds.bottom, pixel_range/pixels_per_em};
+                msdfgen_c_status status = msdfgen_c_generate(&entry.shape, type, m.width, m.height,
+                    &transform, pixels.data(), pixels.size());
+                if (status != MSDFGEN_C_OK) return status;
+                for (int y = 0; y < m.height; ++y)
+                    std::copy(pixels.data()+static_cast<size_t>(m.height-1-y)*row_size,
+                        pixels.data()+static_cast<size_t>(m.height-y)*row_size,
+                        out_image+(static_cast<size_t>(m.atlas_y+y)*low+m.atlas_x)*channels);
+            }
+        }
+        if (out_metadata)
+            for (size_t i = 0; i < count; ++i) out_metadata[i] = entries[i].metadata;
         return MSDFGEN_C_OK;
     } CATCH_ERRORS
 }
