@@ -12,7 +12,7 @@ constructed shapes or font glyphs. This project does not provide a CLI, just a C
 ## Building
 
 Requirements: CMake 3.15+, a C99 compiler, a C++11 compiler, and Git.
-CMake fetches and builds msdfgen v1.13.1 and FreeType 2.13.3 from their
+CMake fetches and builds msdfgen and FreeType from their
 upstream Git repositories. No preinstalled FreeType is required.
 Linux and Windows are supported; CI is configured to build and test both static
 and shared libraries on each platform.
